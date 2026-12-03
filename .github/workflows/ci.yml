@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile Python CLI
+        run: python -m py_compile tools/xiaomi_discord.py
+
+      - name: Self-test Bot OAuth URL permission auditor
+        run: |
+          python - <<'PY'
+          import subprocess, json
+
+          unsafe = subprocess.run(
+              ["python", "tools/xiaomi_discord.py", "check-bot-url",
+               "https://discord.com/oauth2/authorize?client_id=123456789012345678&permissions=8&scope=bot"],
+              capture_output=True, text=True
+          )
+          assert unsafe.returncode == 2, f"Expected exit 2 for Administrator bit, got {unsafe.returncode}"
+          assert json.loads(unsafe.stdout)["passed"] is False
+
+          safe = subprocess.run(
+              ["python", "tools/xiaomi_discord.py", "check-bot-url",
+               "https://discord.com/oauth2/authorize?client_id=123456789012345678&permissions=309237713984&scope=bot"],
+              capture_output=True, text=True
+          )
+          assert safe.returncode == 0, f"Expected exit 0 for minimal 6-bit perms, got {safe.returncode}"
+          assert json.loads(safe.stdout)["passed"] is True
+          print("Bot OAuth permission auditor checks passed.")
+          PY
+
+      - name: Validate JSON config
+        run: python -m json.tool config/server_ids.json > /dev/null
+
+      - name: Guard against accidentally committed secrets or Zapier trigger URLs
+        run: |
+          python - <<'PY'
+          import pathlib, re, sys
+
+          patterns = [
+              ("Zapier trigger URL", re.compile(r"code-substrate-workflows\.zapier\.com/api/v0/workflows/trigger/")),
+              ("Zapier webhook URL", re.compile(r"hooks\.zapier\.com/hooks/")),
+              ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")),
+              ("Discord bot token", re.compile(r"\b[MN][A-Za-z\d]{23,28}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}\b")),
+          ]
+
+          root = pathlib.Path(".")
+          hits = []
+          for p in root.rglob("*"):
+              if not p.is_file() or ".git" in p.parts:
+                  continue
+              if p.as_posix() == ".github/workflows/ci.yml":
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for label, rx in patterns:
+                  if rx.search(text):
+                      hits.append(f"{p}: matched {label}")
+          if hits:
+              print("SECRET GUARD FAILED:\n" + "\n".join(hits), file=sys.stderr)
+              sys.exit(1)
+          print("Secret guard clean.")
+          PY

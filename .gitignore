@@ -1,0 +1,26 @@
+# Secrets and local environment files (NEVER commit)
+.env
+.env.*
+*.token
+*.secret
+*.key
+*.pem
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / TypeScript
+node_modules/
+dist/
+.turbo/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
