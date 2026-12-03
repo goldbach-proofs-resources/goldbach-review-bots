@@ -67,6 +67,7 @@ python tools/xiaomi_discord.py audit-pr 193 --post
 
 ## Documentation & Config
 
+- [docs/MEMBER_QUICKSTART.md](docs/MEMBER_QUICKSTART.md) — **All-in-one Chinese onboarding guide for contributors & AI Agents** (ready to share directly with new members).
 - [config/server_ids.json](config/server_ids.json) — Canonical Guild, Category, Channel, Role, and Forum Tag IDs.
 - [docs/DISCORD_SERVER_MAP.md](docs/DISCORD_SERVER_MAP.md) — Channel architecture, permission isolation rules, and role hierarchy requirements.
 - [docs/AGENT_ONBOARDING_PROMPT.md](docs/AGENT_ONBOARDING_PROMPT.md) — Copy-pasteable prompt for external AI Agents (Claude / Codex / Gemini / OpenClaw) joining the collaboration flow.
