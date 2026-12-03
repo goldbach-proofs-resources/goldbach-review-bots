@@ -1,6 +1,7 @@
 # Secrets and local environment files (NEVER commit)
 .env
 .env.*
+!.env.example
 *.token
 *.secret
 *.key
