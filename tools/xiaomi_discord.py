@@ -17,6 +17,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -25,20 +26,57 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-GUILD_ID = "1578027395993174179"
+
+def _load_dotenv() -> None:
+    """Load key=value pairs from a local .env file without overriding OS env vars."""
+    candidates = [
+        pathlib.Path.cwd() / ".env",
+        pathlib.Path(__file__).resolve().parent.parent / ".env",
+    ]
+    seen: set[pathlib.Path] = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        for raw_line in resolved.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and val and key not in os.environ:
+                os.environ[key] = val
+
+
+def _load_server_config() -> dict[str, Any]:
+    cfg_path = pathlib.Path(__file__).resolve().parent.parent / "config" / "server_ids.json"
+    if cfg_path.is_file():
+        try:
+            return json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+_load_dotenv()
+_CFG = _load_server_config()
+
+GUILD_ID = str((_CFG.get("guild") or {}).get("id") or "1578027395993174179")
 OWNER_ID = "727572149786640494"
-ZAPIER_BOT_ID = "368105370532577280"
-XIAOMI_BOT_ID = "1578040072480096429"
-XIAOMI_ROLE_ID = "1578043539370025174"
+ZAPIER_BOT_ID = str((_CFG.get("bot_users") or {}).get("zapier") or "368105370532577280")
+XIAOMI_BOT_ID = str((_CFG.get("bot_users") or {}).get("xiaomi") or "1578040072480096429")
+XIAOMI_ROLE_ID = str((_CFG.get("roles") or {}).get("xiaomi_bot_role") or "1578043539370025174")
 
 ROLES = {
-    "maintainer": "1578028288872546427",
-    "agent": "1578028321206177822",
-    "contributor": "1578028354215608370",
+    "maintainer": str((_CFG.get("roles") or {}).get("maintainer") or "1578028288872546427"),
+    "agent": str((_CFG.get("roles") or {}).get("agent") or "1578028321206177822"),
+    "contributor": str((_CFG.get("roles") or {}).get("contributor") or "1578028354215608370"),
     "xiaomi": XIAOMI_ROLE_ID,
 }
 
-CHANNELS = {
+_DEFAULT_CHANNELS = {
     "announce": "1578028846282702908",
     "gate": "1578045227908988999",
     "human": "1578027396630847570",
@@ -52,8 +90,9 @@ CHANNELS = {
     "radar": "1578029026226733099",
     "security": "1578029064084652052",
 }
+CHANNELS = {**_DEFAULT_CHANNELS, **{k: str(v) for k, v in (_CFG.get("channels") or {}).items()}}
 
-FORUM_TAGS = {
+_DEFAULT_TAGS = {
     "1578029386987348039": "OPEN",
     "1578029386987348040": "CLAIMED",
     "1578029386987348041": "BLOCKED",
@@ -67,8 +106,13 @@ FORUM_TAGS = {
     "1578029386999791658": "Lane-D",
     "1578029386999791659": "desk-index",
 }
+FORUM_TAGS = (
+    {str(v): str(k) for k, v in (_CFG.get("forum_tags") or {}).items()}
+    if _CFG.get("forum_tags")
+    else _DEFAULT_TAGS
+)
 
-SAFE_BOT_PERMS = "309237713984"
+SAFE_BOT_PERMS = str(_CFG.get("safe_external_bot_permissions") or "309237713984")
 
 FORBIDDEN_BOT_BITS: list[tuple[int, str]] = [
     (3, "Administrator (管理员)"),

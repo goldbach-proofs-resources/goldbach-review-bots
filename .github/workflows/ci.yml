@@ -41,8 +41,10 @@ jobs:
           print("Bot OAuth permission auditor checks passed.")
           PY
 
-      - name: Validate JSON config
-        run: python -m json.tool config/server_ids.json > /dev/null
+      - name: Validate JSON config and workflow manifest
+        run: |
+          python -m json.tool config/server_ids.json > /dev/null
+          python -m json.tool workflows/manifest.json > /dev/null
 
       - name: Guard against accidentally committed secrets or Zapier trigger URLs
         run: |

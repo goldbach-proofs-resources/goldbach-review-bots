@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "platform": "zapier-durable",
+  "zapier_durable_version": "0.16.0",
+  "required_connections": {
+    "discord_main": {
+      "app": "DiscordCLIAPI",
+      "version": "2.0.3",
+      "target": "Goldbach Review (guild 1578027395993174179)"
+    },
+    "github_main": {
+      "app": "GitHubCLIAPI",
+      "version": "2.6.0",
+      "target": "GitHub account with read access to goldbach-proofs-resources/*"
+    }
+  },
+  "workflows": [
+    {
+      "slug": "01-toolkit-r1-audit",
+      "name": "Discord — Goldbach Toolkit R1 Auto-Audit & Forum Bot",
+      "source": "workflows/01-toolkit-r1-audit/workflow.ts",
+      "connections": ["github_main", "discord_main"],
+      "trigger": {
+        "selected_api": "GitHubCLIAPI@2.6.0",
+        "action": "event",
+        "auth_connection": "github_main",
+        "params": {
+          "repo": "goldbach-proofs-resources/goldbach-grh-circle-toolkit",
+          "issue_only": false
+        }
+      }
+    },
+    {
+      "slug": "02-forum-task-relay",
+      "name": "Discord — Goldbach Forum Task Relay Bot",
+      "source": "workflows/02-forum-task-relay/workflow.ts",
+      "connections": ["discord_main"],
+      "trigger": {
+        "selected_api": "DiscordCLIAPI@2.0.3",
+        "action": "channel_message",
+        "auth_connection": "discord_main",
+        "params": {
+          "channel_id": "1578029011840532480"
+        }
+      }
+    },
+    {
+      "slug": "03-desk-index-r1",
+      "name": "Discord — Goldbach Desk-Index R1 & Forum Bot",
+      "source": "workflows/03-desk-index-r1/workflow.ts",
+      "connections": ["github_main", "discord_main"],
+      "trigger": {
+        "selected_api": "GitHubCLIAPI@2.6.0",
+        "action": "event",
+        "auth_connection": "github_main",
+        "params": {
+          "repo": "goldbach-proofs-resources/goldbach-desk-index",
+          "issue_only": false
+        }
+      }
+    },
+    {
+      "slug": "04-forum-ttl-watchdog",
+      "name": "Discord — Goldbach Forum TTL Watchdog Bot",
+      "source": "workflows/04-forum-ttl-watchdog/workflow.ts",
+      "connections": ["discord_main"],
+      "trigger": {
+        "selected_api": "ScheduleCLIAPI@1.7.0",
+        "action": "everyHour",
+        "auth_connection": null,
+        "params": {
+          "moh": "00",
+          "weekends": "yes",
+          "timezone_override": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "slug": "05-gatekeeper-bot-audit",
+      "name": "Discord — Goldbach Gatekeeper & Bot-Audit Bot",
+      "source": "workflows/05-gatekeeper-bot-audit/workflow.ts",
+      "connections": ["github_main", "discord_main"],
+      "trigger": {
+        "selected_api": "DiscordCLIAPI@2.0.3",
+        "action": "channel_message",
+        "auth_connection": "discord_main",
+        "params": {
+          "channel_id": "1578045227908988999"
+        }
+      }
+    },
+    {
+      "slug": "06-auto-welcome-bot-tag",
+      "name": "Discord — Goldbach Auto-Welcome & Bot-AutoTag Bot",
+      "source": "workflows/06-auto-welcome-bot-tag/workflow.ts",
+      "connections": ["discord_main"],
+      "trigger": {
+        "selected_api": "DiscordCLIAPI@2.0.3",
+        "action": "list_of_users",
+        "auth_connection": "discord_main",
+        "params": {}
+      }
+    }
+  ]
+}

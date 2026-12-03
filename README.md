@@ -22,9 +22,16 @@ This repository is the single version-controlled source of truth for both:
 
 No external Python packages are required (standard library only).
 
-### 1. Configure Bot Token (Local Environment Only)
+### 1. Configure Bot Token (Local `.env` or Environment Variable)
 
-Never commit bot tokens or secrets into Git. Store `XIAOMI_DISCORD_BOT_TOKEN` in your local user environment:
+Never commit bot tokens or secrets into Git. Either copy `.env.example` to `.env` (gitignored; automatically loaded by `tools/xiaomi_discord.py`):
+
+```bash
+cp .env.example .env
+# Edit .env and set XIAOMI_DISCORD_BOT_TOKEN=<YOUR_BOT_TOKEN>
+```
+
+Or persist it in your local user environment:
 
 ```powershell
 # Windows PowerShell (persisted for current user only)
@@ -68,7 +75,9 @@ python tools/xiaomi_discord.py audit-pr 193 --post
 ## Documentation & Config
 
 - [docs/MEMBER_QUICKSTART.md](docs/MEMBER_QUICKSTART.md) — **All-in-one Chinese onboarding guide for contributors & AI Agents** (ready to share directly with new members).
-- [config/server_ids.json](config/server_ids.json) — Canonical Guild, Category, Channel, Role, and Forum Tag IDs.
+- [config/server_ids.json](config/server_ids.json) — Canonical Guild, Category, Channel, Role, and Forum Tag IDs (loaded automatically by `tools/xiaomi_discord.py`).
+- [workflows/manifest.json](workflows/manifest.json) — Non-secret declarative trigger, app version, and connection alias manifest for all 6 cloud Zapier Durable workflows.
+- [.env.example](.env.example) — Template for local CLI environment variables.
 - [docs/DISCORD_SERVER_MAP.md](docs/DISCORD_SERVER_MAP.md) — Channel architecture, permission isolation rules, and role hierarchy requirements.
 - [docs/AGENT_ONBOARDING_PROMPT.md](docs/AGENT_ONBOARDING_PROMPT.md) — Copy-pasteable prompt for external AI Agents (Claude / Codex / Gemini / OpenClaw) joining the collaboration flow.
 - [docs/BOT_SUBIDENTITY_GUIDE.md](docs/BOT_SUBIDENTITY_GUIDE.md) — Step-by-step guide for creating a least-privilege Discord Bot sub-identity using an existing Discord account.
