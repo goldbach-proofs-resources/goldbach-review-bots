@@ -83,6 +83,7 @@ XIAOMI_BOT_ID = str((_CFG.get("bot_users") or {}).get("xiaomi") or "157804007248
 ROLE_MAINTAINER = str((_CFG.get("roles") or {}).get("maintainer") or "1578028288872546427")
 ROLE_AGENT = str((_CFG.get("roles") or {}).get("agent") or "1578028321206177822")
 ROLE_CONTRIBUTOR = str((_CFG.get("roles") or {}).get("contributor") or "1578028354215608370")
+ROLE_XIAOMI = str((_CFG.get("roles") or {}).get("xiaomi") or "1578043539370025174")
 
 _CH = _CFG.get("channels") or {}
 CH_GATE = str(_CH.get("gate") or "1578045227908988999")
@@ -538,7 +539,21 @@ class HttpClient:
             "Authorization": f"Bot {self.discord_token}",
             "User-Agent": "GoldbachReviewBot/2.0 (https://github.com/goldbach-proofs-resources/goldbach-review-bots)",
         }
-        return self._request(method, url, headers, body=body)
+        status, parsed = self._request(method, url, headers, body=body)
+        if status == 0 or status >= 400:
+            if isinstance(parsed, dict):
+                err_code = parsed.get("code")
+                err_msg = trim_text(str(parsed.get("message", "")), 160)
+                print(
+                    f"[WARN] Discord {method} {path} -> HTTP {status} (code={err_code}, msg={err_msg})",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"[WARN] Discord {method} {path} -> HTTP {status} ({trim_text(str(parsed), 160)})",
+                    file=sys.stderr,
+                )
+        return status, parsed
 
     def react(self, channel_id: str, message_id: str, emoji: str) -> None:
         encoded = urllib.parse.quote(emoji)
@@ -1575,6 +1590,112 @@ def run_ttl_watchdog(client: HttpClient) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# Engine Job 4: Read-Only Healthcheck (Token, Intents, Roles, Forum Board)
+# ---------------------------------------------------------------------------
+
+
+def evaluate_role_hierarchy(roles: list[dict[str, Any]]) -> dict[str, Any]:
+    by_id: dict[str, dict[str, Any]] = {}
+    for r in roles:
+        rid = str(r.get("id", ""))
+        if rid:
+            by_id[rid] = {
+                "id": rid,
+                "name": str(r.get("name", "")),
+                "position": int(r.get("position", 0)),
+            }
+
+    xiaomi_pos = by_id.get(ROLE_XIAOMI, {}).get("position", -1)
+    contrib_pos = by_id.get(ROLE_CONTRIBUTOR, {}).get("position", -1)
+    agent_pos = by_id.get(ROLE_AGENT, {}).get("position", -1)
+    maint_pos = by_id.get(ROLE_MAINTAINER, {}).get("position", -1)
+
+    can_manage_contributor = xiaomi_pos > contrib_pos >= 0
+    can_manage_agent = xiaomi_pos > agent_pos >= 0
+    ordered = sorted(by_id.values(), key=lambda x: (-x["position"], x["name"]))
+    return {
+        "hierarchy_ok": can_manage_contributor and can_manage_agent,
+        "can_manage_contributor": can_manage_contributor,
+        "can_manage_agent": can_manage_agent,
+        "positions": {
+            "maintainer": maint_pos,
+            "xiaomi": xiaomi_pos,
+            "contributor": contrib_pos,
+            "agent": agent_pos,
+        },
+        "roles": [{"name": r["name"], "position": r["position"], "id": r["id"]} for r in ordered],
+    }
+
+
+def run_healthcheck(client: HttpClient) -> dict[str, Any]:
+    me_st, me_body = client.discord("GET", "/users/@me")
+    bot_info = {
+        "ok": me_st == 200 and isinstance(me_body, dict),
+        "http_status": me_st,
+        "id": str(me_body.get("id", "")) if isinstance(me_body, dict) else "",
+        "username": str(me_body.get("username", "")) if isinstance(me_body, dict) else "",
+    }
+
+    mem_st, mem_body = client.discord("GET", f"/guilds/{GUILD_ID}/members?limit=500")
+    members = mem_body if (mem_st == 200 and isinstance(mem_body, list)) else []
+    untagged_bots: list[dict[str, str]] = []
+    unverified_humans: list[dict[str, str]] = []
+    for m in members:
+        u = m.get("user") or {}
+        uid = str(u.get("id", ""))
+        roles = {str(r) for r in (m.get("roles") or [])}
+        if u.get("bot"):
+            if uid not in {ZAPIER_BOT_ID, XIAOMI_BOT_ID} and ROLE_AGENT not in roles:
+                untagged_bots.append({"id": uid, "username": str(u.get("username", ""))})
+        elif ROLE_MAINTAINER not in roles and ROLE_CONTRIBUTOR not in roles:
+            unverified_humans.append({"id": uid, "username": str(u.get("username", ""))})
+
+    gate_st, gate_body = client.discord("GET", f"/channels/{CH_GATE}/messages?limit=15")
+    gate_msgs = gate_body if (gate_st == 200 and isinstance(gate_body, list)) else []
+    non_self_msgs = [m for m in gate_msgs if str((m.get("author") or {}).get("id", "")) != bot_info["id"]]
+    non_self_with_content = [m for m in non_self_msgs if str(m.get("content") or "").strip()]
+
+    role_st, role_body = client.discord("GET", f"/guilds/{GUILD_ID}/roles")
+    role_check = (
+        evaluate_role_hierarchy(role_body)
+        if (role_st == 200 and isinstance(role_body, list))
+        else {"hierarchy_ok": False, "http_status": role_st}
+    )
+
+    threads = list_forum_threads(client, include_archived=False)
+    tag_counts: dict[str, int] = {}
+    for t in threads:
+        tag = extract_task_tag(str(t.get("name", "")))
+        if "#" in tag:
+            tag_counts[tag] = tag_counts.get(tag, 0) + 1
+    duplicates = {k: v for k, v in tag_counts.items() if v > 1}
+    newest = sorted(threads, key=lambda t: int(str(t.get("id", "0"))) if str(t.get("id", "")).isdigit() else 0, reverse=True)[:10]
+
+    return {
+        "bot_identity": bot_info,
+        "server_members_intent": {
+            "ok": mem_st == 200,
+            "http_status": mem_st,
+            "member_count": len(members),
+            "untagged_external_bots": untagged_bots,
+            "unverified_humans": unverified_humans,
+        },
+        "message_content_intent": {
+            "ok": gate_st == 200 and (len(non_self_msgs) == 0 or len(non_self_with_content) > 0),
+            "http_status": gate_st,
+            "non_self_messages_seen": len(non_self_msgs),
+            "non_self_with_content": len(non_self_with_content),
+        },
+        "role_hierarchy": role_check,
+        "forum_board": {
+            "active_count": len(threads),
+            "duplicate_task_tags": duplicates,
+            "newest_10": [{"id": str(t.get("id", "")), "name": str(t.get("name", ""))} for t in newest],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # CLI Entry Point
 # ---------------------------------------------------------------------------
 
@@ -1583,7 +1704,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Goldbach Review Zero-Quota Discord & GitHub Automation Engine")
     parser.add_argument(
         "job",
-        choices=["sync-gate-and-relay", "sync-github-r1", "run-ttl-watchdog"],
+        choices=["sync-gate-and-relay", "sync-github-r1", "run-ttl-watchdog", "healthcheck"],
         help="Automation job to execute",
     )
     parser.add_argument("--dry-run", action="store_true", help="Read live state without mutating Discord")
@@ -1612,6 +1733,8 @@ def main() -> int:
         result = run_sync_gate_and_relay(client, baseline_msg_id=args.baseline_msg_id)
     elif args.job == "sync-github-r1":
         result = run_sync_github_r1(client, baseline_iso=args.baseline_iso, max_actions=args.max_actions)
+    elif args.job == "healthcheck":
+        result = run_healthcheck(client)
     else:
         result = run_ttl_watchdog(client)
 

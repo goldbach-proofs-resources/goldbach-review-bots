@@ -113,6 +113,29 @@ class TestGoldbachEngine(unittest.TestCase):
         self.assertNotIn(eng.TAG_OPEN, tags)
         self.assertIn(eng.TAG_LANE_M, tags)
 
+    def test_evaluate_role_hierarchy(self) -> None:
+        flat = [
+            {"id": eng.ROLE_MAINTAINER, "name": "Maintainer", "position": 1},
+            {"id": eng.ROLE_XIAOMI, "name": "小咪", "position": 1},
+            {"id": eng.ROLE_CONTRIBUTOR, "name": "Contributor", "position": 1},
+            {"id": eng.ROLE_AGENT, "name": "Agent", "position": 1},
+        ]
+        res_flat = eng.evaluate_role_hierarchy(flat)
+        self.assertFalse(res_flat["hierarchy_ok"])
+        self.assertFalse(res_flat["can_manage_contributor"])
+        self.assertFalse(res_flat["can_manage_agent"])
+
+        ordered = [
+            {"id": eng.ROLE_MAINTAINER, "name": "Maintainer", "position": 5},
+            {"id": eng.ROLE_XIAOMI, "name": "小咪", "position": 4},
+            {"id": eng.ROLE_CONTRIBUTOR, "name": "Contributor", "position": 2},
+            {"id": eng.ROLE_AGENT, "name": "Agent", "position": 1},
+        ]
+        res_ok = eng.evaluate_role_hierarchy(ordered)
+        self.assertTrue(res_ok["hierarchy_ok"])
+        self.assertTrue(res_ok["can_manage_contributor"])
+        self.assertTrue(res_ok["can_manage_agent"])
+
 
 if __name__ == "__main__":
     unittest.main()

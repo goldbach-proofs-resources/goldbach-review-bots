@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      job:
+        description: "Engine subcommand to run"
+        required: false
+        default: "sync-gate-and-relay"
+        type: choice
+        options:
+          - sync-gate-and-relay
+          - healthcheck
 
 concurrency:
   group: discord-gate-and-relay
@@ -24,4 +33,5 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python bot/goldbach_engine.py sync-gate-and-relay --allow-missing-token
+          JOB_NAME: ${{ inputs.job || 'sync-gate-and-relay' }}
+        run: python bot/goldbach_engine.py "$JOB_NAME" --allow-missing-token
