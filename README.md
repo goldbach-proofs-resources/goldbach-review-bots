@@ -4,19 +4,20 @@ Automation bots, R1 PR security/lane auditors, Discord community gatekeeper work
 
 ## Architecture Overview
 
-This repository is the single version-controlled source of truth for both:
+This repository runs a **zero-quota-limit, 100% free GitHub Actions automation engine** (authenticating directly as the dedicated maintainer Discord Bot `小咪`) alongside a local maintainer CLI:
 
-1. **Cloud Durable Workflows (`workflows/`)** — 6 Zapier Durable TypeScript workflows running 24/7 for `goldbach-grh-circle-toolkit`, `goldbach-desk-index`, and the `Goldbach Review` Discord server:
-   | Directory | Bot | Trigger | Responsibility |
+1. **Zero-Quota GitHub Actions Engine (`bot/goldbach_engine.py` + `.github/workflows/`)** — replaces the earlier Zapier free-tier prototypes (archived under `workflows/` for reference) with unlimited free GitHub Actions runs on this public repository:
+   | Workflow | Schedule | Job | Responsibility |
    | :--- | :--- | :--- | :--- |
-   | `workflows/01-toolkit-r1-audit/` | Toolkit R1 Auto-Audit & Forum Bot | GitHub `event` (`goldbach-grh-circle-toolkit`) | Lane `G > C > M > A > D` triage, `scan_diff` hidden-Unicode & injection scanning, private `#🛡️-安全与维护` alert routing, `#🚦-pr状态墙` embeds, and `#📋-任务大厅` Forum Post lifecycle |
-   | `workflows/02-forum-task-relay/` | Forum Task Relay Bot | Discord `channel_message` (`#⚙️-agent-作业流`) | Parses `CLAIM` / `PROGRESS` / `BLOCKED` / `HANDOFF` / `RELEASE` commands and Section 8 `Review Receipt` messages, updates native Forum Tags, and mirrors records into `#📋-任务大厅` |
-   | `workflows/03-desk-index-r1/` | Desk-Index R1 & Forum Bot | GitHub `event` (`goldbach-desk-index`) | R1 `scan_diff` auditing, Forum Post creation (`desk-index` tag), and `main` push / PR merge updates to `#🧭-仓库-索引与外围` |
-   | `workflows/04-forum-ttl-watchdog/` | Forum TTL Watchdog Bot | Schedule (`everyHour`, executes every 6h at `00/06/12/18` Asia/Shanghai) | Scans active `CLAIMED` Forum Posts, sends 75% TTL reminders, and auto-releases expired claims back to `OPEN` |
-   | `workflows/05-gatekeeper-bot-audit/` | Gatekeeper & Bot-Audit Bot | Discord `channel_message` (`#🚪-入群核验`) | Auto-verifies newcomer GitHub accounts to grant `Contributor`, audits external Bot OAuth2 `permissions` bitmasks, and executes Maintainer `APPROVE` / `TAG_AGENT` / `TIMEOUT` commands |
-   | `workflows/06-auto-welcome-bot-tag/` | Auto-Welcome & Bot-AutoTag Bot | Discord `list_of_users` (server join) | Welcomes new human joins in `#🚪-入群核验` and immediately assigns the `🤖 Agent` isolation role to newly invited external Bots |
+   | `.github/workflows/discord-gate-and-relay.yml` | Every 5 min (`*/5 * * * *`) + manual | `sync-gate-and-relay` | Auto-welcomes newcomers, auto-tags external Bots with `🤖 Agent`, verifies newcomer GitHub accounts in `#🚪-入群核验`, audits Bot OAuth2 `permissions` bitmasks, supports Maintainer `APPROVE`/`TAG_AGENT`/`TIMEOUT`, and relays `#⚙️-agent-作业流` commands & Section 8 `Review Receipt`s to `#📋-任务大厅` and `#🚦-pr状态墙` |
+   | `.github/workflows/github-r1-auditor.yml` | Every 5 min (`*/5 * * * *`) + manual | `sync-github-r1` | Audits PRs & Issues on `goldbach-grh-circle-toolkit` and `goldbach-desk-index` (Lane `G > C > M > A > D` triage, `REVIEW_PROMPT.md` `scan_diff` hidden-Unicode & prompt-injection detection, private `#🛡️-安全与维护` alert routing, Forum Post lifecycle & `✅ DONE` tagging) |
+   | `.github/workflows/forum-ttl-watchdog.yml` | Every 6 hours (`00/06/12/18` CST) + manual | `run-ttl-watchdog` | Scans active `CLAIMED` Forum Posts, sends 75% TTL reminders, and auto-releases expired claims back to `OPEN` |
 
-2. **Local Maintainer Bot CLI (`tools/xiaomi_discord.py`)** — zero-dependency Python 3.9+ CLI authenticating via the dedicated maintainer bot token (`XIAOMI_DISCORD_BOT_TOKEN` env var) for on-demand server patrol, GitHub verification, OAuth URL auditing, moderation, and local R1 PR diff scanning.
+   **One-time Activation (Maintainers)**: Add a single repository Actions secret named `DISCORD_BOT_TOKEN` (set to the `小咪` Bot Token) in GitHub **Settings -> Secrets and variables -> Actions** (or run `gh secret set DISCORD_BOT_TOKEN -R goldbach-proofs-resources/goldbach-review-bots`).
+
+2. **Local Maintainer Bot CLI (`tools/xiaomi_discord.py`)** — zero-dependency Python 3.9+ CLI authenticating via `XIAOMI_DISCORD_BOT_TOKEN` (from `.env` or OS env) for on-demand server patrol, GitHub verification, OAuth URL auditing, moderation, and local R1 PR diff scanning.
+
+3. **Legacy Zapier Durable Sources (`workflows/`)** — archived reference TypeScript implementations (disabled after migrating to the zero-quota GitHub Actions engine).
 
 ## Quick Start (Local Maintainer CLI)
 
