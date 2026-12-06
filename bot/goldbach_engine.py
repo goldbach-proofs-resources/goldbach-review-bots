@@ -293,7 +293,9 @@ def parse_review_receipt(text: str) -> dict[str, str] | None:
     )
     if not pr_m or not dec_m:
         return None
-    sha_m = re.search(r"@\s*`?([0-9a-f]{7,40})`?", text, re.IGNORECASE)
+    sha_m = re.search(r"@\s+`?([0-9a-f]{7,40})`?\b", text, re.IGNORECASE) or re.search(
+        r"\bHEAD\s*[=：:]\s*`?([0-9a-f]{7,40})`?\b", text, re.IGNORECASE
+    )
     lane_m = re.search(r"Lane\s*[：:]\s*`?(?:Lane-)?([GAMCD])\b", text, re.IGNORECASE)
     model_m = re.search(r"Model\s*/\s*tool\s*[：:]\s*(.+)", text, re.IGNORECASE)
     human_m = re.search(r"Human action needed\s*[：:]\s*(.+)", text, re.IGNORECASE)
@@ -1013,10 +1015,11 @@ def run_sync_gate_and_relay(client: HttpClient, baseline_msg_id: int) -> dict[st
                 ack_msg = f"[BOT-ACK] 🛠️ 已刷新 `{task}` 进度 → " + (f"<#{target['id']}>" if target else "已记录")
             elif cmd == "BLOCKED":
                 forum_msg = f"[BOT-ACK] 🚧 **已标记阻塞**｜原因：{reason}｜解锁条件：{unblock}（上报：{actor}）"
-                ack_msg = f"[BOT-ACK] 🚧 已标记 `{task}` 阻塞并同步状态墙 → " + (f"<#{target['id']}>（标签已切 `🚧 BLOCKED`）" if target else "已同步")
+                target_ref = f"<#{target['id']}>" if target else "无"
+                ack_msg = f"[BOT-ACK] 🚧 已标记 `{task}` 阻塞并同步状态墙 → " + (f"{target_ref}（标签已切 `🚧 BLOCKED`）" if target else "已同步")
                 status_embed = {
                     "title": f"[BLOCKED] [{task}]",
-                    "description": f"阻塞原因：{reason}\n解锁条件：{unblock}\n上报人：{actor}｜论坛帖：{f'<#{target[\"id\"]}>' if target else '无'}",
+                    "description": f"阻塞原因：{reason}\n解锁条件：{unblock}\n上报人：{actor}｜论坛帖：{target_ref}",
                     "color": 15105570,
                 }
             elif cmd == "HANDOFF":
