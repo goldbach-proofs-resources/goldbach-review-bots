@@ -593,6 +593,9 @@ def list_forum_threads(client: HttpClient, include_archived: bool = False) -> li
     threads: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     st, body = client.discord("GET", f"/guilds/{GUILD_ID}/threads/active")
+    # R1 uses the board as its durable record. Never create cards on a partial read.
+    if include_archived and (st != 200 or not isinstance(body, dict) or not isinstance(body.get("threads"), list)):
+        raise RuntimeError("Cannot load active forum threads for R1 sync")
     if st == 200 and isinstance(body, dict):
         for t in body.get("threads") or []:
             if str(t.get("parent_id", "")) == CH_FORUM_BOARD:
@@ -601,13 +604,25 @@ def list_forum_threads(client: HttpClient, include_archived: bool = False) -> li
                     seen_ids.add(tid)
                     threads.append(t)
     if include_archived:
-        st_a, body_a = client.discord("GET", f"/channels/{CH_FORUM_BOARD}/threads/archived/public?limit=50")
-        if st_a == 200 and isinstance(body_a, dict):
-            for t in body_a.get("threads") or []:
+        url = f"/channels/{CH_FORUM_BOARD}/threads/archived/public?limit=50"
+        before = ""
+        while True:
+            path = url + ("&" + urllib.parse.urlencode({"before": before}) if before else "")
+            st_a, body_a = client.discord("GET", path)
+            if st_a != 200 or not isinstance(body_a, dict) or not isinstance(body_a.get("threads"), list):
+                raise RuntimeError("Cannot load archived forum threads for R1 sync")
+            page = body_a["threads"]
+            for t in page:
                 tid = str(t.get("id", ""))
                 if tid and tid not in seen_ids:
                     seen_ids.add(tid)
                     threads.append(t)
+            if not body_a.get("has_more"):
+                break
+            cursor = (page[-1].get("thread_metadata") or {}).get("archive_timestamp") if page else None
+            if not cursor or (before and cursor >= before):
+                raise RuntimeError("Archived forum pagination stalled")
+            before = cursor
     return threads
 
 
@@ -1184,6 +1199,7 @@ def audit_pr_remote(client: HttpClient, full_repo: str, pr: dict[str, Any]) -> d
         "html_url": str(pr.get("html_url") or f"https://github.com/{full_repo}/pull/{num}"),
         "actor": str((pr.get("user") or {}).get("login") or "unknown"),
         "head_sha": head_sha,
+        "head_full": head_full,
         "ci_status": ci_status,
         "triage": triage,
         "scan": scan,
@@ -1192,54 +1208,135 @@ def audit_pr_remote(client: HttpClient, full_repo: str, pr: dict[str, Any]) -> d
     }
 
 
+def _r1_pull_requests(client: HttpClient, repo: str, state: str, since: str = "") -> dict[int, dict[str, Any]]:
+    """Read in descending update order. Pages may overlap as GitHub changes."""
+    pulls: dict[int, dict[str, Any]] = {}
+    page = 1
+    while True:
+        status, rows = client.github(
+            f"/repos/{repo}/pulls?state={state}&sort=updated&direction=desc&per_page=100&page={page}"
+        )
+        if status != 200 or not isinstance(rows, list):
+            raise RuntimeError(f"Cannot load {repo} {state} PR page {page} (HTTP {status})")
+        previous_count = len(pulls)
+        for pr in rows:
+            if since and pr.get("updated_at") and pr["updated_at"] < since:
+                return pulls
+            pulls.setdefault(int(pr["number"]), pr)
+        if len(rows) < 100:
+            return pulls
+        if len(pulls) == previous_count:
+            raise RuntimeError(f"Pagination stalled for {repo} {state} PRs")
+        page += 1
+
+
+def _r1_coverage_since(client: HttpClient, baseline_iso: str) -> str:
+    """Use the previous successful schedule only for retrospective log coverage."""
+    repo = "goldbach-proofs-resources/goldbach-review-bots"
+    if os.getenv("GITHUB_REPOSITORY") != repo or os.getenv("GITHUB_EVENT_NAME") != "schedule":
+        return baseline_iso
+    status, data = client.github(
+        f"/repos/{repo}/actions/workflows/github-r1-auditor.yml/runs"
+        "?branch=main&event=schedule&status=success&per_page=1"
+    )
+    if status == 200 and isinstance(data, dict) and data.get("workflow_runs"):
+        return max(baseline_iso, data["workflow_runs"][0].get("created_at") or "")
+    # Local runs, restricted tokens and first runs can replay the same read-only keys.
+    return baseline_iso
+
+
+def _r1_has_receipt(client: HttpClient, thread_id: str, head: str) -> bool:
+    """Consult the latest bot-authored R1 receipt, including busy threads and pre-upgrade receipts."""
+    before = ""
+    while True:
+        path = f"/channels/{thread_id}/messages?limit=100" + (f"&before={before}" if before else "")
+        status, messages = client.discord("GET", path)
+        if status != 200 or not isinstance(messages, list):
+            raise RuntimeError(f"Cannot read R1 receipts for forum thread {thread_id}")
+        for msg in messages:
+            if str((msg.get("author") or {}).get("id")) != XIAOMI_BOT_ID:
+                continue
+            text = str(msg.get("content", ""))
+            if not text.startswith(("**R1 自动审计初稿", "[BOT-ACK] 🔄 **检测到 PR 新提交")):
+                continue
+            marker = re.search(r"^\[R1-HEAD:([0-9a-f]{40})\]$", text, re.MULTILINE)
+            if marker:
+                return marker.group(1) == head
+            legacy = re.search(r"^• \*\*作者 / HEAD\*\*：`@[^\n`]+` · `([0-9a-f]{7})`", text, re.MULTILINE)
+            if legacy:
+                return legacy.group(1) == short_sha(head)
+        if len(messages) < 100:
+            return False
+        cursor = str(messages[-1].get("id", ""))
+        if not cursor.isdecimal() or (before and int(cursor) >= int(before)):
+            raise RuntimeError(f"R1 receipt pagination stalled for forum thread {thread_id}")
+        before = cursor
+
+
 def run_sync_github_r1(client: HttpClient, baseline_iso: str, max_actions: int = 8) -> dict[str, int]:
     stats = {"prs_created": 0, "prs_rechecked": 0, "prs_closed": 0, "issues_created": 0, "issues_closed": 0}
     threads = list_forum_threads(client, include_archived=True)
+    coverage_since = _r1_coverage_since(client, baseline_iso)
     actions_done = 0
 
     for full_repo, alias in MONITORED_REPOS:
         is_desk = alias == "desk-index"
 
-        # 1. Open PRs
-        p_st, open_prs = client.github(f"/repos/{full_repo}/pulls?state=open&sort=updated&direction=desc&per_page=20")
-        if p_st == 200 and isinstance(open_prs, list):
-            for pr in open_prs:
-                if actions_done >= max_actions:
-                    break
-                if pr.get("draft"):
-                    continue
-                num = int(pr["number"])
-                tag_needle = f"[{alias}#{num}]"
-                head_sha = short_sha((pr.get("head") or {}).get("sha"))
-                updated_at = str(pr.get("updated_at") or "")
-                existing = find_forum_post(threads, tag_needle)
+        # Only the task key owns the card. PR titles can mention other tasks.
+        cards = {}
+        for thread in threads:
+            key = extract_task_tag(str(thread.get("name", "")))
+            match = re.fullmatch(rf"{re.escape(alias)}#(\d+)", key)
+            if match:
+                card = find_forum_post([thread], key)
+                if card:
+                    cards.setdefault(int(match.group(1)), card)
 
-                if not existing:
-                    audit = audit_pr_remote(client, full_repo, pr)
-                    _post_pr_r1_result(client, alias, tag_needle, audit, existing=None, is_desk=is_desk)
-                    threads.append(
-                        {"id": "created", "name": f"{tag_needle} {audit['title']}", "applied_tags": [TAG_OPEN]}
-                    )
-                    stats["prs_created"] += 1
-                    actions_done += 1
-                elif not existing.get("archived") and updated_at > baseline_iso:
-                    m_st, msgs = client.discord("GET", f"/channels/{existing['id']}/messages?limit=10")
-                    combined = "\n".join(str(m.get("content", "")) for m in (msgs if (m_st == 200 and isinstance(msgs, list)) else []))
-                    if head_sha != "unknown" and f"HEAD={head_sha}" not in combined and f"`{head_sha}`" not in combined:
-                        audit = audit_pr_remote(client, full_repo, pr)
-                        _post_pr_r1_result(client, alias, tag_needle, audit, existing=existing, is_desk=is_desk)
-                        stats["prs_rechecked"] += 1
-                        actions_done += 1
+        open_prs = _r1_pull_requests(client, full_repo, "open")
+        # Never strand an unfinished card if the last run exhausted its action budget.
+        pending = any(
+            num not in open_prs and not card["archived"] and TAG_DONE not in card["applied_tags"]
+            for num, card in cards.items()
+        )
+        closed_prs = _r1_pull_requests(client, full_repo, "closed", baseline_iso if pending else coverage_since)
+        # Retrospective coverage is read-only and independent of the write budget.
+        for num, pr in closed_prs.items():
+            if pr.get("draft") or (pr.get("closed_at") or "") < coverage_since:
+                continue
+            if num not in cards:
+                print(json.dumps({
+                    "event": "r1_closed_without_thread", "repo": full_repo, "number": num,
+                    "head": (pr.get("head") or {}).get("sha"), "closed_at": pr["closed_at"],
+                    "outcome": "merged" if pr.get("merged_at") else "closed",
+                }))
+
+        # 1. Open PRs. A PR can close between the two listing requests.
+        for num, pr in open_prs.items():
+            if actions_done >= max_actions:
+                break
+            if pr.get("draft") or num in closed_prs:
+                continue
+            tag_needle = f"[{alias}#{num}]"
+            existing = cards.get(num)
+            if existing:
+                head = str((pr.get("head") or {}).get("sha") or "")
+                if existing["archived"] or (pr.get("updated_at") or "") <= baseline_iso:
+                    continue
+                if short_sha(head) == "unknown" or _r1_has_receipt(client, existing["id"], head):
+                    continue
+            audit = audit_pr_remote(client, full_repo, pr)
+            _post_pr_r1_result(client, alias, tag_needle, audit, existing=existing, is_desk=is_desk)
+            stats["prs_rechecked" if existing else "prs_created"] += 1
+            actions_done += 1
 
         # 2. Recently closed / merged PRs -> mark active Forum Posts DONE
-        c_st, closed_prs = client.github(f"/repos/{full_repo}/pulls?state=closed&sort=updated&direction=desc&per_page=15")
-        if c_st == 200 and isinstance(closed_prs, list):
-            for pr in closed_prs:
+        if closed_prs:
+            for pr in closed_prs.values():
                 if actions_done >= max_actions:
                     break
                 num = int(pr["number"])
                 tag_needle = f"[{alias}#{num}]"
-                existing = find_forum_post(threads, tag_needle)
+                existing = cards.get(num)
                 if not existing or existing.get("archived") or TAG_DONE in existing["applied_tags"]:
                     continue
                 merged = bool(pr.get("merged_at"))
@@ -1249,7 +1346,9 @@ def run_sync_github_r1(client: HttpClient, baseline_iso: str, max_actions: int =
                 actor = str((pr.get("user") or {}).get("login") or "unknown")
 
                 next_tags = replace_status_tag(existing["applied_tags"], TAG_DONE)
-                client.discord("PATCH", f"/channels/{existing['id']}", {"applied_tags": next_tags})
+                status, _ = client.discord("PATCH", f"/channels/{existing['id']}", {"applied_tags": next_tags})
+                if not 200 <= status < 300:
+                    raise RuntimeError(f"Cannot mark {tag_needle} DONE")
                 existing["applied_tags"] = next_tags
                 client.discord(
                     "POST",
@@ -1439,6 +1538,7 @@ def _post_pr_r1_result(
     desired_lane_tag = LANE_TAG.get(triage["lane"], TAG_LANE_M)
     receipt_body = (
         "**R1 自动审计初稿（基于 `REVIEW_PROMPT.md`）**\n"
+        f"[R1-HEAD:{audit['head_full']}]\n"
         f"• **GitHub PR**：{audit['html_url']}\n"
         f"• **作者 / HEAD**：`@{audit['actor']}` · `{audit['head_sha']}`\n"
         f"• **Lane 分级**：`Lane-{triage['lane']}`（涉及车道：{'/'.join(triage['lanes_seen'])}；改动：{trim_text(triage['touched_summary'], 240)}）\n"
@@ -1456,7 +1556,7 @@ def _post_pr_r1_result(
 
     if not existing:
         applied = [desired_status_tag, desired_lane_tag] + ([TAG_DESK_INDEX] if is_desk else [])
-        client.discord(
+        status, _ = client.discord(
             "POST",
             f"/channels/{CH_FORUM_BOARD}/threads",
             {
@@ -1471,8 +1571,10 @@ def _post_pr_r1_result(
             next_tags = replace_status_tag(existing["applied_tags"], TAG_BLOCKED_SEC, extra)
         else:
             next_tags = list(dict.fromkeys(existing["applied_tags"] + extra))[:5]
-        client.discord("PATCH", f"/channels/{existing['id']}", {"applied_tags": next_tags})
-        client.discord(
+        status, _ = client.discord("PATCH", f"/channels/{existing['id']}", {"applied_tags": next_tags})
+        if not 200 <= status < 300:
+            raise RuntimeError(f"Cannot update R1 tags for {tag_needle}")
+        status, _ = client.discord(
             "POST",
             f"/channels/{existing['id']}/messages",
             {
@@ -1481,6 +1583,8 @@ def _post_pr_r1_result(
                 )[:1950]
             },
         )
+    if not 200 <= status < 300:
+        raise RuntimeError(f"Cannot save R1 receipt for {tag_needle}")
 
 
 # ---------------------------------------------------------------------------
