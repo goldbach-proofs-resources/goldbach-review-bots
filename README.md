@@ -73,6 +73,34 @@ python tools/xiaomi_discord.py audit-pr 193
 python tools/xiaomi_discord.py audit-pr 193 --post
 ```
 
+## R1 reconciliation
+
+Each `sync-github-r1` run pages through open PRs in both monitored repositories.
+Drafts stay out of the queue. The default `--max-actions 8` budget is shared
+across PRs and issues. Active and archived cards prevent duplicate creation.
+Rechecks use the latest R1 receipt from the configured maintainer bot, even
+when later discussion has pushed that receipt off the first page. New receipts
+record the full head SHA. Existing receipts retain their seven-character match.
+
+Scheduled runs look for closures since the start of the previous successful
+scheduled run on main. An unfinished card can extend the search back to
+`--baseline-iso` so the next run can complete deferred work. The same baseline
+applies when Actions history is unavailable and for manual or local runs.
+Missing forum data or failed receipt reads stop the sync to avoid guessing
+whether a card needs to be created or updated.
+
+For a non-draft PR closed without a matching forum card, the job emits a
+`r1_closed_without_thread` JSON log entry. The outcome distinguishes merged
+from closed without merge. Deduplicate overlapping logs by repo, number, head
+and closed_at. This inventory runs even at the action limit. It never creates
+a retrospective card or implies that the PR received or missed a review.
+
+The schedule remains best-effort. For an earlier scan, maintainers can run
+the existing **GitHub R1 PR Auditor & Forum Sync** workflow on main. Keep
+live runs serialized. Discord writes to different channels are separate
+requests, so a partially failed run can repeat a notification on retry.
+Run `python -m unittest discover -s tests -v` for offline checks.
+
 ## Documentation & Config
 
 - [docs/MEMBER_QUICKSTART.md](docs/MEMBER_QUICKSTART.md) — **All-in-one Chinese onboarding guide for contributors & AI Agents** (ready to share directly with new members).
